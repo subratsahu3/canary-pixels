@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Canary Pixels — Steganographic Leak-Tracing Watermarker</title>
+  <style>
+    :root { --bg:#070b14; --panel:#101829; --panel-2:#162138; --border:#253452; --text:#e6edf7; --muted:#8ea2c2; --accent:#38bdf8; --green:#2ec4b6; --amber:#ffd166; --red:#ff4d6d; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:radial-gradient(circle at top right,#142b38,var(--bg) 55%); color:var(--text); min-height:100vh; }
+    .wrap { max-width:1320px; margin:0 auto; padding:20px 24px 48px; }
+    nav { display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border); padding-bottom:14px; margin-bottom:20px; flex-wrap:wrap; gap:10px; }
+    .brand { font-weight:800; font-size:1.15rem; display:flex; align-items:center; gap:10px; }
+    .dot { width:10px; height:10px; border-radius:50%; background:var(--amber); box-shadow:0 0 12px var(--amber); }
+    .nav-links { display:flex; gap:10px; flex-wrap:wrap; }
+    .nav-link,.btn-ghost { color:var(--text); text-decoration:none; font-size:.84rem; font-weight:600; padding:7px 12px; border-radius:8px; border:1px solid var(--border); background:var(--panel); cursor:pointer; }
+    .btn { background:linear-gradient(135deg,#ffd166,#38bdf8); color:#04101d; font-weight:700; border:none; border-radius:8px; padding:8px 14px; font-size:.85rem; cursor:pointer; }
+    h1 { margin:0 0 6px; font-size:1.85rem; }
+    .sub { color:var(--muted); font-size:.92rem; }
+    .grid-2 { display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:18px; }
+    @media (max-width:960px) { .grid-2 { grid-template-columns:1fr; } }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:16px; box-shadow:0 10px 28px rgba(0,0,0,.28); }
+    input[type="text"],input[type="password"] { width:100%; background:var(--panel-2); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 11px; font-family:ui-monospace,Consolas,monospace; font-size:.85rem; margin-top:4px; }
+    .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:10px; }
+    canvas { width:100%; max-height:290px; border-radius:10px; border:1px solid var(--border); background:#090e17; margin-top:10px; }
+    .status { margin-top:10px; font-size:.86rem; font-weight:600; min-height:1.3em; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav>
+      <div class="brand"><span class="dot"></span><span>CANARY PIXELS</span></div>
+      <div class="nav-links">
+        <a class="nav-link" href="https://github.com/subratsahu3/canary-pixels" target="_blank" rel="noopener">GitHub Repo</a>
+        <a class="nav-link" href="https://subratsahu3.github.io/" target="_blank" rel="noopener">Author Portal</a>
+      </div>
+    </nav>
+
+    <h1>Steganographic Leak-Tracing Image Watermarker</h1>
+    <div class="sub">100% client-side keyed LSB + HMAC-SHA256 watermarking. Embed an invisible recipient ID into any screenshot/PNG, download it, and verify leaked copies.</div>
+
+    <div class="grid-2">
+      <div class="card">
+        <strong>1. Embed Invisible Canary</strong>
+        <div class="row">
+          <label class="btn-ghost" for="img-upload">Upload Image (PNG/JPG)</label>
+          <input id="img-upload" type="file" accept="image/*" style="display:none;" />
+          <button class="btn-ghost" id="btn-gen-sample" type="button">Generate Sample Card</button>
+        </div>
+        <div style="margin-top:10px;">
+          <div class="sub">Recipient Tag (who receives this copy)</div>
+          <input id="rec-in" type="text" value="recruiter-acme-corp" />
+        </div>
+        <div style="margin-top:10px;">
+          <div class="sub">Secret Signing Key</div>
+          <input id="key-in" type="password" value="canary-master-key-2026" />
+        </div>
+        <div class="row">
+          <button class="btn" id="btn-embed" type="button">Embed Canary</button>
+          <button class="btn-ghost" id="btn-download" type="button">Download Watermarked PNG</button>
+        </div>
+        <div id="embed-status" class="status"></div>
+        <canvas id="preview-canvas" width="480" height="270"></canvas>
+      </div>
+
+      <div class="card">
+        <strong>2. Extract &amp; Verify Leaked Image</strong>
+        <div class="sub" style="margin-top:4px;">Drop any downloaded watermarked PNG (or click Verify Current Canvas) using the same secret key.</div>
+        <div class="row">
+          <label class="btn-ghost" for="leak-upload">Upload Leaked PNG</label>
+          <input id="leak-upload" type="file" accept="image/png" style="display:none;" />
+          <button class="btn" id="btn-extract-cur" type="button">Verify Current Canvas</button>
+        </div>
+        <div style="margin-top:10px;">
+          <div class="sub">Secret Signing Key</div>
+          <input id="ext-key-in" type="password" value="canary-master-key-2026" />
+        </div>
+        <div id="extract-status" class="status"></div>
+        <canvas id="leak-canvas" width="480" height="270"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const MAGIC = [0x43, 0x4e, 0x52, 0x59]; // CNRY
+
+    async function sha256(bytes) {
+      return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    }
+    async function hmacTag8(keyStr, msgBytes) {
+      const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(keyStr), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      const sig = new Uint8Array(await crypto.subtle.sign('HMAC', k, msgBytes));
+      return sig.slice(0, 8);
+    }
+
+    async function keyedPositions(totalSlots, neededBits, keyStr) {
+      if (neededBits > totalSlots) throw new Error(`Image too small (${totalSlots} RGB channels)`);
+      const used = new Set();
+      const pos = [];
+      const keyBytes = new TextEncoder().encode(keyStr);
+      let counter = 0;
+      while (pos.length < neededBits) {
+        const buf = new Uint8Array(keyBytes.length + 4);
+        buf.set(keyBytes, 0);
+        new DataView(buf.buffer).setUint32(keyBytes.length, counter++, false);
+        const dig = await sha256(buf);
+        const dv = new DataView(dig.buffer);
+        for (let off = 0; off < 32; off += 4) {
+          const val = dv.getUint32(off, false) % totalSlots;
+          if (!used.has(val)) {
+            used.add(val);
+            pos.push(val);
+            if (pos.length === neededBits) break;
+          }
+        }
+      }
+      return pos;
+    }
+
+    function drawSample() {
+      const c = document.getElementById('preview-canvas');
+      const ctx = c.getContext('2d');
+      const g = ctx.createLinearGradient(0, 0, c.width, c.height);
+      g.addColorStop(0, '#0f203c'); g.addColorStop(1, '#1c4b5c');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.fillStyle = '#e6edf7'; ctx.font = 'bold 20px sans-serif';
+      ctx.fillText('CONFIDENTIAL ARCHITECTURE MOCK', 44, 72);
+      ctx.fillStyle = '#ffd166'; ctx.font = '14px monospace';
+      ctx.fillText('Build: v2.4-internal | Status: PRE-RELEASE', 44, 108);
+      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2;
+      ctx.strokeRect(44, 130, 390, 96);
+      ctx.fillStyle = '#8ea2c2'; ctx.fillText('Visual pixels appear identical after embedding', 64, 184);
+    }
+
+    function rgbIndices(dataLen) {
+      const idx = [];
+      for (let i = 0; i < dataLen; i += 4) {
+        idx.push(i, i + 1, i + 2);
+      }
+      return idx;
+    }
+
+    async function embedOnCanvas() {
+      const rec = document.getElementById('rec-in').value.trim();
+      const key = document.getElementById('key-in').value;
+      const st = document.getElementById('embed-status');
+      try {
+        if (!rec || !key) throw new Error('Recipient tag and secret key required');
+        const c = document.getElementById('preview-canvas');
+        const ctx = c.getContext('2d');
+        const img = ctx.getImageData(0, 0, c.width, c.height);
+        const d = img.data;
+        // Force opaque alpha so browsers do not premultiply RGB values on PNG export
+        for (let i = 3; i < d.length; i += 4) d[i] = 255;
+
+        const recBytes = new TextEncoder().encode(rec);
+        const tag8 = await hmacTag8(key, recBytes);
+        const payload = new Uint8Array(5 + recBytes.length + 8);
+        payload.set(MAGIC, 0);
+        payload[4] = recBytes.length;
+        payload.set(recBytes, 5);
+        payload.set(tag8, 5 + recBytes.length);
+
+        const bits = [];
+        for (const byte of payload) for (let s = 7; s >= 0; s--) bits.push((byte >> s) & 1);
+        const slots = rgbIndices(d.length);
+        const chosen = await keyedPositions(slots.length, bits.length, key);
+        for (let i = 0; i < bits.length; i++) {
+          const px = slots[chosen[i]];
+          d[px] = (d[px] & 0xfe) | bits[i];
+        }
+        ctx.putImageData(img, 0, 0);
+        st.style.color = 'var(--green)';
+        st.textContent = `Embedded ${bits.length}-bit HMAC canary for '${rec}'.`;
+      } catch (e) {
+        st.style.color = 'var(--red)';
+        st.textContent = e.message;
+      }
+    }
+
+    async function extractFromCanvas(canvasEl) {
+      const key = document.getElementById('ext-key-in').value;
+      const st = document.getElementById('extract-status');
+      try {
+        const ctx = canvasEl.getContext('2d');
+        const d = ctx.getImageData(0, 0, canvasEl.width, canvasEl.height).data;
+        const slots = rgbIndices(d.length);
+        const hdrPos = await keyedPositions(slots.length, 40, key);
+        const hdr = new Uint8Array(5);
+        for (let b = 0; b < 5; b++) {
+          let v = 0;
+          for (let bi = 0; bi < 8; bi++) v = (v << 1) | (d[slots[hdrPos[b * 8 + bi]]] & 1);
+          hdr[b] = v;
+        }
+        if (hdr[0] !== MAGIC[0] || hdr[1] !== MAGIC[1] || hdr[2] !== MAGIC[2] || hdr[3] !== MAGIC[3]) {
+          throw new Error('No valid CNRY signature found (wrong key or unwatermarked image)');
+        }
+        const recLen = hdr[4];
+        const total = 5 + recLen + 8;
+        const allPos = await keyedPositions(slots.length, total * 8, key);
+        const full = new Uint8Array(total);
+        for (let b = 0; b < total; b++) {
+          let v = 0;
+          for (let bi = 0; bi < 8; bi++) v = (v << 1) | (d[slots[allPos[b * 8 + bi]]] & 1);
+          full[b] = v;
+        }
+        const recBytes = full.slice(5, 5 + recLen);
+        const tag8 = full.slice(5 + recLen);
+        const expected = await hmacTag8(key, recBytes);
+        for (let i = 0; i < 8; i++) if (tag8[i] !== expected[i]) throw new Error('HMAC verification failed');
+        const rec = new TextDecoder().decode(recBytes);
+        st.style.color = 'var(--green)';
+        st.textContent = `VERIFIED LEAK SOURCE: "${rec}"`;
+      } catch (e) {
+        st.style.color = 'var(--red)';
+        st.textContent = e.message;
+      }
+    }
+
+    function loadFileToCanvas(file, canvasEl, cb) {
+      const img = new Image();
+      img.onload = () => {
+        canvasEl.width = img.width;
+        canvasEl.height = img.height;
+        canvasEl.getContext('2d').drawImage(img, 0, 0);
+        URL.revokeObjectURL(img.src);
+        if (cb) cb();
+      };
+      img.src = URL.createObjectURL(file);
+    }
+
+    document.getElementById('btn-gen-sample').addEventListener('click', drawSample);
+    document.getElementById('btn-embed').addEventListener('click', embedOnCanvas);
+    document.getElementById('btn-extract-cur').addEventListener('click', () => extractFromCanvas(document.getElementById('preview-canvas')));
+    document.getElementById('btn-download').addEventListener('click', () => {
+      document.getElementById('preview-canvas').toBlob(blob => {
+        const u = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = u; a.download = 'canary-watermarked.png'; a.click();
+        URL.revokeObjectURL(u);
+      }, 'image/png');
+    });
+    document.getElementById('img-upload').addEventListener('change', e => {
+      if (e.target.files[0]) loadFileToCanvas(e.target.files[0], document.getElementById('preview-canvas'));
+    });
+    document.getElementById('leak-upload').addEventListener('change', e => {
+      const c = document.getElementById('leak-canvas');
+      if (e.target.files[0]) loadFileToCanvas(e.target.files[0], c, () => extractFromCanvas(c));
+    });
+
+    drawSample();
+  </script>
+</body>
+</html>
